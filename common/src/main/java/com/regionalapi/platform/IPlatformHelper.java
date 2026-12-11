@@ -1,6 +1,7 @@
 package com.regionalapi.platform;
 
 import com.regionalapi.core.region.RegionDefinition;
+import com.regionalapi.network.ClientboundSyncRegionalLayoutPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
@@ -32,6 +33,16 @@ public interface IPlatformHelper {
      * @return {@code true} if present.
      */
     boolean isModLoaded(String modId);
+
+    /**
+     * Transmits the complete authoritative regional layout synchronization packet to the connecting player.
+     *
+     * @param player The recipient player.
+     * @param packet The authoritative layout sync payload.
+     * @return {@code true} if the client advertised support for the channel and the packet was sent,
+     *         {@code false} if deferred or unsupported.
+     */
+    boolean sendSyncLayoutPacket(ServerPlayer player, ClientboundSyncRegionalLayoutPacket packet);
 
     /**
      * Transmits the salted regional seed packet to the connecting player.
@@ -77,7 +88,10 @@ public interface IPlatformHelper {
     );
 
     final class PlatformHelperHolder {
-        private static final IPlatformHelper INSTANCE = ServiceLoader.load(IPlatformHelper.class)
+        private static final IPlatformHelper INSTANCE = ServiceLoader.load(
+                        IPlatformHelper.class,
+                        IPlatformHelper.class.getClassLoader()
+                )
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("Failed to load IPlatformHelper service implementation!"));
     }

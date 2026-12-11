@@ -355,6 +355,60 @@ public final class RegionalApi {
     }
 
     /**
+     * Resolves the raw primitive {@code short} region ID at the specified block coordinates using
+     * the currently frozen {@link RegionRegistry} and {@link ThreadLocalRegionCache} without requiring
+     * a {@link ServerLevel}.
+     * <p>
+     * Safe for Dedicated Server clients (e.g., HUD overlays and minimap/worldmap mods) once the
+     * authoritative regional layout has been synced from the server, as well as Singleplayer clients.
+     *
+     * @param blockX Block X coordinate.
+     * @param blockZ Block Z coordinate.
+     * @return The primitive {@code short} region ID ({@code 0} for fallback Wilds if unsynced/unfrozen).
+     */
+    public short getClientRegionRawId(int blockX, int blockZ) {
+        if (!RegionRegistry.getInstance().isFrozen() || ThreadLocalRegionCache.getActiveWorldSeed() == 0L) {
+            return RegionRegistry.FALLBACK_WILDS_ID;
+        }
+        return ThreadLocalRegionCache.get().getRegionAtQuart(blockX >> 2, blockZ >> 2);
+    }
+
+    /**
+     * Resolves the {@link ResourceLocation} region identifier at the specified block coordinates
+     * on the client without requiring a {@link ServerLevel}.
+     *
+     * @param blockX Block X coordinate.
+     * @param blockZ Block Z coordinate.
+     * @return The pre-cached {@link ResourceLocation} of the region.
+     */
+    public ResourceLocation getClientRegionId(int blockX, int blockZ) {
+        short rawId = getClientRegionRawId(blockX, blockZ);
+        RegionDefinition definition = RegionRegistry.getInstance().getByRawId(rawId);
+        return (definition != null) ? definition.id() : RegionRegistry.FALLBACK_WILDS_LOCATION;
+    }
+
+    /**
+     * Resolves the {@link RegionDefinition} at the specified block coordinates on the client
+     * without requiring a {@link ServerLevel}.
+     *
+     * @param blockX Block X coordinate.
+     * @param blockZ Block Z coordinate.
+     * @return The {@link RegionDefinition} at those coordinates.
+     */
+    public RegionDefinition getClientRegionDefinition(int blockX, int blockZ) {
+        short rawId = getClientRegionRawId(blockX, blockZ);
+        return RegionRegistry.getInstance().getByRawId(rawId);
+    }
+
+    /**
+     * Returns {@code true} if the client has received an authoritative regional layout sync
+     * from a dedicated or LAN server (or is running a frozen integrated server).
+     */
+    public boolean isClientLayoutSynced() {
+        return RegionRegistry.getInstance().isFrozen() && ThreadLocalRegionCache.getActiveWorldSeed() != 0L;
+    }
+
+    /**
      * Retrieves a {@link RegionDefinition} directly by its primitive {@code short} ID in O(1) array-lookup time.
      *
      * @param rawId The primitive {@code short} region ID.

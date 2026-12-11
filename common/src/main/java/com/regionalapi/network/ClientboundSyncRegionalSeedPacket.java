@@ -58,6 +58,13 @@ public record ClientboundSyncRegionalSeedPacket(long regionalSeed) implements Cu
         com.regionalapi.core.cache.ThreadLocalRegionCache.setAuthoritativeRegionalSeed(seed);
     }
 
+    /**
+     * Clears the client-side synced regional seed snapshot upon disconnecting from a server.
+     */
+    public static void resetClientRegionalSeed() {
+        clientRegionalSeed = 0L;
+    }
+
     @Override
     public Type<? extends CustomPacketPayload> type() {
         return TYPE;

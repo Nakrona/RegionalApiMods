@@ -34,6 +34,9 @@ public abstract class MixinServerPlayer implements IPlayerRegionTracker {
     @Unique
     private int regional$lastChunkZ = Integer.MIN_VALUE;
 
+    @Unique
+    private boolean regional$layoutSynced = false;
+
     @Override
     public short regional$getLastRegionId() {
         return this.regional$lastRegionId;
@@ -68,6 +71,22 @@ public abstract class MixinServerPlayer implements IPlayerRegionTracker {
     public void regional$updateLastQuartPos(int qx, int qz) {
         this.regional$lastQuartX = qx;
         this.regional$lastQuartZ = qz;
+    }
+
+    @Override
+    public void regional$setLastChunkPos(int chunkX, int chunkZ) {
+        this.regional$lastChunkX = chunkX;
+        this.regional$lastChunkZ = chunkZ;
+    }
+
+    @Override
+    public boolean regional$isLayoutSynced() {
+        return this.regional$layoutSynced;
+    }
+
+    @Override
+    public void regional$setLayoutSynced(boolean synced) {
+        this.regional$layoutSynced = synced;
     }
 
     @Inject(method = "tick", at = @At("TAIL"))

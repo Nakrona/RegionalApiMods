@@ -3,6 +3,7 @@ package com.regionalapi.neoforge;
 import com.regionalapi.api.RegionEvent;
 import com.regionalapi.core.region.RegionDefinition;
 import com.regionalapi.network.ClientboundSyncPlayerRegionPacket;
+import com.regionalapi.network.ClientboundSyncRegionalLayoutPacket;
 import com.regionalapi.network.ClientboundSyncRegionalSeedPacket;
 import com.regionalapi.platform.IPlatformHelper;
 import net.minecraft.resources.ResourceLocation;
@@ -32,13 +33,35 @@ public final class NeoForgePlatformHelper implements IPlatformHelper {
     }
 
     @Override
+    public boolean sendSyncLayoutPacket(ServerPlayer player, ClientboundSyncRegionalLayoutPacket packet) {
+        if (player == null || player.connection == null) {
+            return false;
+        }
+        if (!player.connection.hasChannel(ClientboundSyncRegionalLayoutPacket.TYPE)) {
+            return false;
+        }
+        PacketDistributor.sendToPlayer(player, packet);
+        return true;
+    }
+
+    @Override
     public void sendSyncSeedPacket(ServerPlayer player, long saltedRegionalSeed) {
-        PacketDistributor.sendToPlayer(player, new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed));
+        if (player == null || player.connection == null) {
+            return;
+        }
+        if (player.connection.hasChannel(ClientboundSyncRegionalSeedPacket.TYPE)) {
+            PacketDistributor.sendToPlayer(player, new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed));
+        }
     }
 
     @Override
     public void sendSyncPlayerRegionPacket(ServerPlayer player, ResourceLocation regionId) {
-        PacketDistributor.sendToPlayer(player, new ClientboundSyncPlayerRegionPacket(regionId));
+        if (player == null || player.connection == null || regionId == null) {
+            return;
+        }
+        if (player.connection.hasChannel(ClientboundSyncPlayerRegionPacket.TYPE)) {
+            PacketDistributor.sendToPlayer(player, new ClientboundSyncPlayerRegionPacket(regionId));
+        }
     }
 
     @Override

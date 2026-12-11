@@ -42,4 +42,20 @@ public interface IPlayerRegionTracker {
      * Updates the last evaluated QuartPos coordinates.
      */
     void regional$updateLastQuartPos(int qx, int qz);
+
+    /**
+     * Updates the player's last evaluated chunk coordinates so lifecycle hooks and
+     * per-tick chunk boundary checks remain synchronized.
+     */
+    void regional$setLastChunkPos(int chunkX, int chunkZ);
+
+    /**
+     * @return {@code true} if the authoritative regional layout packet has already been sent to this player.
+     */
+    boolean regional$isLayoutSynced();
+
+    /**
+     * Marks whether the authoritative regional layout packet has been transmitted to this player.
+     */
+    void regional$setLayoutSynced(boolean synced);
 }

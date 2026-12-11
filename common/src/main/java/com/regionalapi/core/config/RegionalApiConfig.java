@@ -27,6 +27,7 @@ public final class RegionalApiConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static volatile boolean loaded = false;
+    private static volatile RegionalApiConfig activeLocalConfig = null;
 
     private int voronoiCellShift = 0; // 0 = auto-computed from region weight; 7..13 = manual shift
     private String generationMode = "INFINITE_TESSELLATION";
@@ -72,10 +73,22 @@ public final class RegionalApiConfig {
                 saveConfig(configFile, config);
             }
 
-            applyConfig(config);
+            activeLocalConfig = config;
+            applyConfig(config, true);
             loaded = true;
         } catch (Exception e) {
             RegionalModConstants.LOGGER.error("Failed to load or initialize RegionalAPI configuration: {}", e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Re-applies the local client/server configuration from {@code regionalapi.json} without re-reading disk.
+     * Invoked when disconnecting from a remote dedicated server to restore local settings.
+     */
+    public static void reapplyLocalConfig() {
+        RegionalApiConfig config = activeLocalConfig;
+        if (config != null) {
+            applyConfig(config, false);
         }
     }
 
@@ -91,7 +104,7 @@ public final class RegionalApiConfig {
         }
     }
 
-    private static void applyConfig(RegionalApiConfig config) {
+    private static void applyConfig(RegionalApiConfig config, boolean logApplication) {
         RegionalApi.getInstance().setVoronoiCellShift(config.voronoiCellShift);
 
         VoronoiEngine2D.GenerationMode mode;
@@ -104,11 +117,13 @@ public final class RegionalApiConfig {
         }
 
         RegionalApi.getInstance().configureGenerationMode(mode, config.maxFiniteRadiusBlocks);
-        RegionalModConstants.LOGGER.info("RegionalAPI configuration applied: voronoiCellShift={} ({}), generationMode={}, maxFiniteRadiusBlocks={}",
-                config.voronoiCellShift,
-                (config.voronoiCellShift <= 0 ? "AUTO" : "MANUAL"),
-                mode,
-                config.maxFiniteRadiusBlocks);
+        if (logApplication) {
+            RegionalModConstants.LOGGER.info("RegionalAPI configuration applied: voronoiCellShift={} ({}), generationMode={}, maxFiniteRadiusBlocks={}",
+                    config.voronoiCellShift,
+                    (config.voronoiCellShift <= 0 ? "AUTO" : "MANUAL"),
+                    mode,
+                    config.maxFiniteRadiusBlocks);
+        }
     }
 
     public static boolean isLoaded() {

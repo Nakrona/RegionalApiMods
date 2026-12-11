@@ -1,0 +1,59 @@
+================================================================================
+REGIONALAPI UPDATE LOG: VERSION 1.0.11 -> 1.0.12
+================================================================================
+Project Name       : RegionalAPI (regionalapi)
+Target Minecraft   : 1.21.1 (Java 21)
+Supported Loaders  : Fabric, NeoForge, Minecraft Forge
+Architecture Style : Single-Repository Multi-Loader (:common, :neoforge, :fabric, :forge)
+Mappings           : Official Mojang Mappings (Mojmap)
+External Wrappers  : 0 (No Architectury API)
+Generated Date     : 2026-12-11
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE ARCHITECTURAL SUMMARY
+--------------------------------------------------------------------------------
+Version 1.0.12 delivers full Dedicated Server -> Client (S2C) synchronization
+with atomic 4-module parity across Fabric, NeoForge, and Forge:
+
+1. Authoritative S2C Regional Layout Synchronization (`ClientboundSyncRegionalLayoutPacket`):
+   - Synchronizes salted regional seed, `VoronoiEngine2D.GenerationMode`,
+     `maxFiniteRadiusSqQuart`, active `voronoiCellShift`, ordered frozen region
+     definitions (`rawId`, `id`, `weight`, `selectionTicketWeight`, `isUnique`,
+     radii), persisted `UniqueRegionQuadTree` anchors, and initial player region
+     upon player join.
+   - Freezes `RegionRegistry` on Dedicated Server and LAN guest clients without
+     mutating local `pendingDefinitions` and without overwriting Integrated
+     Server `BiomeMaskRule` `Holder<Biome>` references in Singleplayer.
+   - Backward-compatible legacy fallback freezes local definitions if connected
+     to an older `< 1.0.12` server transmitting only `sync_regional_seed`.
+
+2. Strict Dedicated Server Side-Safety & Multi-Loader Parity:
+   - Extracted side-safe `ClientRegionSyncHandler` (zero `net.minecraft.client.*`
+     imports) and centralized `CommonRegionalSyncManager` in `:common`.
+   - Fabric: Two-Step Registration (`PayloadTypeRegistry.playS2C()` in
+     `RegionalFabricMod` + `ClientPlayNetworking.registerGlobalReceiver()` with
+     `context.client().execute(...)` in `RegionalFabricClientMod`), channel
+     checks via `ServerPlayNetworking.canSend(...)`, `S2CPlayChannelEvents.REGISTER`
+     safety net, `ServerPlayerEvents.AFTER_RESPAWN`,
+     `ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD`, and
+     `ClientPlayConnectionEvents.DISCONNECT`.
+   - NeoForge: `RegisterPayloadHandlersEvent` with `.optional()` and
+     `context.enqueueWork(...)`, `player.connection.hasChannel(...)` guard,
+     `PlayerRespawnEvent` & `PlayerChangedDimensionEvent`, and client-only
+     `RegionalNeoForgeClientMod` (`Dist.CLIENT`) for `ClientPlayerNetworkEvent.LoggingOut`.
+   - Forge: `Channel<CustomPacketPayload>` via `ChannelBuilder.payloadChannel()`
+     with `addMain(...)`, `isMemoryConnection() || isRemotePresent(...)` guard,
+     `PlayerRespawnEvent` & `PlayerChangedDimensionEvent`, and client-only
+     `RegionalForgeClientEvents` (`Dist.CLIENT`) for `ClientPlayerNetworkEvent.LoggingOut`.
+
+3. Zero-GC Client Spatial Queries, Thread-Safe Lookups, & Diagnostic Logging:
+   - Added `RegionalApi#getClientRegionRawId`, `getClientRegionId`,
+     `getClientRegionDefinition`, and `isClientLayoutSynced`.
+   - Enhanced `ClientRegionTracker#getDebugRegionString` for zero-latency F3
+     evaluation on synced Dedicated Server clients.
+   - Converted `RegionRegistry#idToRawMap` to an atomically swapped `volatile`
+     FastUtil map and added `RegionalApiConfig#reapplyLocalConfig()` on
+     disconnect so remote server settings never leak across sessions.
+   - Added `INFO`/`DEBUG` logging for payload channel registration, server sync
+     dispatch, client layout receipt, and disconnect cleanup.
+================================================================================

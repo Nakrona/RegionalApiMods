@@ -5,6 +5,7 @@ import com.regionalapi.core.cache.ThreadLocalRegionCache;
 import com.regionalapi.core.config.RegionalApiConfig;
 import com.regionalapi.core.math.DeterministicHash;
 import com.regionalapi.core.math.VoronoiEngine2D;
+import com.regionalapi.network.ClientboundSyncRegionalLayoutPacket;
 import com.regionalapi.network.ClientboundSyncRegionalSeedPacket;
 import com.regionalapi.platform.IPlatformHelper;
 import it.unimi.dsi.fastutil.objects.Object2ShortOpenHashMap;
@@ -51,14 +52,17 @@ public final class RegionRegistry {
     private static final RegionRegistry INSTANCE = new RegionRegistry();
 
     private final Map<ResourceLocation, RegionDefinition> pendingDefinitions = new ConcurrentHashMap<>();
-    private final Object2ShortOpenHashMap<ResourceLocation> idToRawMap = new Object2ShortOpenHashMap<>();
+    private volatile Object2ShortOpenHashMap<ResourceLocation> idToRawMap = createFallbackRawMap();
 
     // Flat primitive-indexed arrays for O(1) Zero-GC lookups on worldgen and entity spawn hot paths
     private volatile RegionDefinition[] flatDefinitionsByRawId = new RegionDefinition[1];
     private volatile short[] weightedTicketTable = new short[]{FALLBACK_WILDS_ID};
     private volatile UniqueRegionQuadTree uniqueQuadTree = null;
+    private volatile List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> uniqueAnchorSnapshots = List.of();
     private volatile boolean hasUniqueRegions = false;
     private volatile boolean frozen = false;
+    private volatile boolean serverAuthoritative = false;
+    private volatile boolean clientSynced = false;
 
     private volatile VoronoiEngine2D.GenerationMode generationMode = VoronoiEngine2D.GenerationMode.INFINITE_TESSELLATION;
     private volatile long maxFiniteRadiusSqQuart = (2500L * 2500L); // Default 10,000 blocks (2,500 QuartPos) radius squared
@@ -66,7 +70,6 @@ public final class RegionRegistry {
     private volatile boolean autoComputeCellShift = true;
 
     private RegionRegistry() {
-        this.idToRawMap.defaultReturnValue((short) -1);
         RegionDefinition fallback = new RegionDefinition(
                 FALLBACK_WILDS_LOCATION,
                 0,
@@ -79,7 +82,13 @@ public final class RegionRegistry {
         fallback.assignRawId(FALLBACK_WILDS_ID);
         this.pendingDefinitions.put(FALLBACK_WILDS_LOCATION, fallback);
         this.flatDefinitionsByRawId[0] = fallback;
-        this.idToRawMap.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
+    }
+
+    private static Object2ShortOpenHashMap<ResourceLocation> createFallbackRawMap() {
+        Object2ShortOpenHashMap<ResourceLocation> map = new Object2ShortOpenHashMap<>();
+        map.defaultReturnValue((short) -1);
+        map.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
+        return map;
     }
 
     public static RegionRegistry getInstance() {
@@ -217,7 +226,8 @@ public final class RegionRegistry {
         }
 
         RegionDefinition[] newFlatArray = new RegionDefinition[totalCount];
-        this.idToRawMap.clear();
+        Object2ShortOpenHashMap<ResourceLocation> newIdToRawMap = new Object2ShortOpenHashMap<>(totalCount);
+        newIdToRawMap.defaultReturnValue((short) -1);
 
         RegionDefinition fallback = this.pendingDefinitions.get(FALLBACK_WILDS_LOCATION);
         fallback.assignRawId(FALLBACK_WILDS_ID);
@@ -225,7 +235,7 @@ public final class RegionRegistry {
             fallback.biomeMaskRule().freezeHolders(biomeRegistry);
         }
         newFlatArray[FALLBACK_WILDS_ID] = fallback;
-        this.idToRawMap.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
+        newIdToRawMap.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
 
         int totalTickets = 0;
         List<RegionDefinition> uniqueList = new ArrayList<>();
@@ -238,7 +248,7 @@ public final class RegionRegistry {
                 def.biomeMaskRule().freezeHolders(biomeRegistry);
             }
             newFlatArray[rawId] = def;
-            this.idToRawMap.put(def.id(), rawId);
+            newIdToRawMap.put(def.id(), rawId);
 
             if (def.isUnique()) {
                 uniqueList.add(def);
@@ -248,33 +258,24 @@ public final class RegionRegistry {
         }
 
         // Build flat ticket lookup array for non-unique tessellating regions
-        if (totalTickets <= 0) {
-            this.weightedTicketTable = new short[]{FALLBACK_WILDS_ID};
-        } else {
-            short[] tickets = new short[totalTickets];
-            int cursor = 0;
-            for (int rawId = 1; rawId < newFlatArray.length; rawId++) {
-                RegionDefinition def = newFlatArray[rawId];
-                if (!def.isUnique()) {
-                    int count = def.selectionTicketWeight();
-                    for (int t = 0; t < count; t++) {
-                        tickets[cursor++] = (short) rawId;
-                    }
-                }
-            }
-            this.weightedTicketTable = tickets;
-        }
+        this.weightedTicketTable = buildWeightedTicketTable(newFlatArray, totalTickets);
 
         // Pre-compute and index isUnique == true regions into the 2D QuadTree
         if (!uniqueList.isEmpty()) {
-            this.uniqueQuadTree = buildUniqueRegionQuadTree(uniqueList, regionalSeed, savedData);
+            List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> anchorSnapshots = new ArrayList<>(uniqueList.size());
+            this.uniqueQuadTree = buildUniqueRegionQuadTree(uniqueList, regionalSeed, savedData, anchorSnapshots);
+            this.uniqueAnchorSnapshots = List.copyOf(anchorSnapshots);
             this.hasUniqueRegions = true;
         } else {
             this.uniqueQuadTree = null;
+            this.uniqueAnchorSnapshots = List.of();
             this.hasUniqueRegions = false;
         }
 
         this.flatDefinitionsByRawId = newFlatArray;
+        this.idToRawMap = newIdToRawMap;
+        this.serverAuthoritative = true;
+        this.clientSynced = false;
         this.frozen = true;
 
         ThreadLocalRegionCache.invalidateAll();
@@ -338,17 +339,294 @@ public final class RegionRegistry {
             }
         }
 
-        this.uniqueQuadTree = buildUniqueRegionQuadTree(uniqueList, regionalSeed, savedData);
+        List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> anchorSnapshots = new ArrayList<>(uniqueList.size());
+        this.uniqueQuadTree = buildUniqueRegionQuadTree(uniqueList, regionalSeed, savedData, anchorSnapshots);
+        this.uniqueAnchorSnapshots = List.copyOf(anchorSnapshots);
         if (coordinatesChanged) {
             ThreadLocalRegionCache.invalidateAll();
             com.regionalapi.api.RegionalApi.getInstance().clearServerCache();
         }
     }
 
+    /**
+     * Builds an immutable {@link ClientboundSyncRegionalLayoutPacket} capturing the server's
+     * complete frozen region layout, configuration, and persisted unique region anchors.
+     *
+     * @param regionalSeed          The authoritative salted 64-bit regional seed.
+     * @param initialPlayerRegionId The joining player's initial authoritative region identifier.
+     * @return Wire-ready layout synchronization payload.
+     */
+    public ClientboundSyncRegionalLayoutPacket createLayoutSyncPacket(
+            long regionalSeed,
+            ResourceLocation initialPlayerRegionId
+    ) {
+        RegionDefinition[] defs = this.flatDefinitionsByRawId;
+        List<ClientboundSyncRegionalLayoutPacket.RegionEntry> entries = new ArrayList<>(Math.max(0, defs.length - 1));
+        for (int rawId = 1; rawId < defs.length; rawId++) {
+            RegionDefinition def = defs[rawId];
+            if (def != null) {
+                entries.add(new ClientboundSyncRegionalLayoutPacket.RegionEntry(
+                        (short) rawId,
+                        def.id(),
+                        def.weight(),
+                        def.selectionTicketWeight(),
+                        def.isUnique(),
+                        def.uniqueSearchMinRadiusBlocks(),
+                        def.uniqueSearchMaxRadiusBlocks()
+                ));
+            }
+        }
+
+        return new ClientboundSyncRegionalLayoutPacket(
+                regionalSeed,
+                this.generationMode,
+                this.maxFiniteRadiusSqQuart,
+                VoronoiEngine2D.getActiveCellShift(),
+                List.copyOf(entries),
+                this.uniqueAnchorSnapshots,
+                (initialPlayerRegionId != null) ? initialPlayerRegionId : FALLBACK_WILDS_LOCATION
+        );
+    }
+
+    /**
+     * Applies an authoritative server regional layout snapshot on a Dedicated Server or LAN client.
+     * <p>
+     * Never mutates {@code pendingDefinitions} so locally registered addon regions remain intact
+     * for subsequent Singleplayer worlds. Skips overwriting when {@code serverAuthoritative == true}
+     * (Integrated Server / Singleplayer) to preserve server-resolved {@link BiomeMaskRule} holders.
+     *
+     * @param packet The received server layout synchronization packet.
+     * @return {@code true} if the remote layout was applied to this client registry,
+     *         {@code false} if skipped because a local integrated server is already authoritative.
+     */
+    public synchronized boolean applyClientSyncedLayout(ClientboundSyncRegionalLayoutPacket packet) {
+        if (packet == null || this.serverAuthoritative) {
+            return false;
+        }
+
+        List<ClientboundSyncRegionalLayoutPacket.RegionEntry> entries = packet.regions();
+        int maxRawId = 0;
+        for (int i = 0, size = entries.size(); i < size; i++) {
+            int rawId = entries.get(i).rawId();
+            if (rawId > maxRawId && rawId < Short.MAX_VALUE) {
+                maxRawId = rawId;
+            }
+        }
+
+        int totalCount = maxRawId + 1;
+        RegionDefinition fallback = this.pendingDefinitions.get(FALLBACK_WILDS_LOCATION);
+        RegionDefinition[] newFlatArray = new RegionDefinition[totalCount];
+        Object2ShortOpenHashMap<ResourceLocation> newIdToRawMap = new Object2ShortOpenHashMap<>(totalCount);
+        newIdToRawMap.defaultReturnValue((short) -1);
+
+        newFlatArray[FALLBACK_WILDS_ID] = fallback;
+        newIdToRawMap.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
+
+        int totalTickets = 0;
+        for (int i = 0, size = entries.size(); i < size; i++) {
+            ClientboundSyncRegionalLayoutPacket.RegionEntry entry = entries.get(i);
+            short rawId = entry.rawId();
+            if (rawId <= 0 || rawId >= totalCount) {
+                continue;
+            }
+            RegionDefinition syncedDef = new RegionDefinition(
+                    entry.id(),
+                    entry.weight(),
+                    entry.selectionTicketWeight(),
+                    entry.isUnique(),
+                    entry.uniqueSearchMinRadiusBlocks(),
+                    entry.uniqueSearchMaxRadiusBlocks(),
+                    Optional.empty()
+            );
+            syncedDef.assignRawId(rawId);
+            newFlatArray[rawId] = syncedDef;
+            newIdToRawMap.put(syncedDef.id(), rawId);
+            if (!syncedDef.isUnique()) {
+                totalTickets += syncedDef.selectionTicketWeight();
+            }
+        }
+
+        // Fill any sparse gaps safely with fallback so flat array indexing and List.of() never encounter null
+        for (int rawId = 1; rawId < totalCount; rawId++) {
+            if (newFlatArray[rawId] == null) {
+                newFlatArray[rawId] = fallback;
+            }
+        }
+
+        this.generationMode = packet.generationMode();
+        this.maxFiniteRadiusSqQuart = packet.maxFiniteRadiusSqQuart();
+        VoronoiEngine2D.setActiveCellShift(packet.voronoiCellShift());
+        this.weightedTicketTable = buildWeightedTicketTable(newFlatArray, totalTickets);
+
+        List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> anchors = packet.uniqueAnchors();
+        if (!anchors.isEmpty()) {
+            UniqueRegionQuadTree quadTree = new UniqueRegionQuadTree(-1_000_000, -1_000_000, 1_000_000, 1_000_000);
+            int inserted = 0;
+            for (int i = 0, size = anchors.size(); i < size; i++) {
+                ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry anchor = anchors.get(i);
+                short rawId = anchor.rawId();
+                if (rawId <= 0 || rawId >= newFlatArray.length) {
+                    continue;
+                }
+                RegionDefinition uniqueDef = newFlatArray[rawId];
+                if (uniqueDef == null || FALLBACK_WILDS_LOCATION.equals(uniqueDef.id())) {
+                    continue;
+                }
+                int influenceRadiusQuart = Math.max(16, uniqueDef.weight() >> 2);
+                long siteHash = DeterministicHash.hashGridCell(packet.regionalSeed(), anchor.centerQuartX(), anchor.centerQuartZ());
+                long token = (siteHash & 0xFFFF_FFFF_FFFF_0000L) | (uniqueDef.rawId() & 0xFFFFL);
+                quadTree.insert(
+                        uniqueDef.rawId(),
+                        anchor.centerQuartX(),
+                        anchor.centerQuartZ(),
+                        influenceRadiusQuart,
+                        uniqueDef.weightSquaredQuart(),
+                        token
+                );
+                inserted++;
+            }
+            this.uniqueQuadTree = (inserted > 0) ? quadTree : null;
+            this.uniqueAnchorSnapshots = List.copyOf(anchors);
+            this.hasUniqueRegions = (inserted > 0);
+        } else {
+            this.uniqueQuadTree = null;
+            this.uniqueAnchorSnapshots = List.of();
+            this.hasUniqueRegions = false;
+        }
+
+        this.flatDefinitionsByRawId = newFlatArray;
+        this.idToRawMap = newIdToRawMap;
+        this.frozen = true;
+        this.clientSynced = true;
+
+        ThreadLocalRegionCache.setAuthoritativeRegionalSeed(packet.regionalSeed());
+        ThreadLocalRegionCache.invalidateAll();
+        return true;
+    }
+
+    /**
+     * Legacy compatibility fallback for clients connecting to older servers (&lt; 1.0.12) that
+     * transmit {@link ClientboundSyncRegionalSeedPacket} without {@link ClientboundSyncRegionalLayoutPacket}.
+     * Freezes locally registered {@code pendingDefinitions} using the received salted seed.
+     *
+     * @param regionalSeed The salted regional seed received from the legacy server.
+     */
+    public synchronized void freezeLocalFallbackForClient(long regionalSeed) {
+        if (this.serverAuthoritative || this.frozen || regionalSeed == 0L) {
+            return;
+        }
+        updateDynamicCellShift();
+
+        List<RegionDefinition> sortedList = new ArrayList<>(this.pendingDefinitions.values());
+        sortedList.removeIf(def -> FALLBACK_WILDS_LOCATION.equals(def.id()));
+        sortedList.sort(Comparator.comparing(def -> def.id().toString()));
+
+        int totalCount = sortedList.size() + 1;
+        RegionDefinition[] newFlatArray = new RegionDefinition[totalCount];
+        Object2ShortOpenHashMap<ResourceLocation> newIdToRawMap = new Object2ShortOpenHashMap<>(totalCount);
+        newIdToRawMap.defaultReturnValue((short) -1);
+
+        RegionDefinition fallback = this.pendingDefinitions.get(FALLBACK_WILDS_LOCATION);
+        newFlatArray[FALLBACK_WILDS_ID] = fallback;
+        newIdToRawMap.put(FALLBACK_WILDS_LOCATION, FALLBACK_WILDS_ID);
+
+        int totalTickets = 0;
+        List<RegionDefinition> uniqueList = new ArrayList<>();
+        for (int i = 0; i < sortedList.size(); i++) {
+            short rawId = (short) (i + 1);
+            RegionDefinition def = sortedList.get(i);
+            def.assignRawId(rawId);
+            newFlatArray[rawId] = def;
+            newIdToRawMap.put(def.id(), rawId);
+            if (def.isUnique()) {
+                uniqueList.add(def);
+            } else {
+                totalTickets += def.selectionTicketWeight();
+            }
+        }
+
+        this.weightedTicketTable = buildWeightedTicketTable(newFlatArray, totalTickets);
+        if (!uniqueList.isEmpty()) {
+            List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> anchorSnapshots = new ArrayList<>(uniqueList.size());
+            this.uniqueQuadTree = buildUniqueRegionQuadTree(uniqueList, regionalSeed, null, anchorSnapshots);
+            this.uniqueAnchorSnapshots = List.copyOf(anchorSnapshots);
+            this.hasUniqueRegions = true;
+        } else {
+            this.uniqueQuadTree = null;
+            this.uniqueAnchorSnapshots = List.of();
+            this.hasUniqueRegions = false;
+        }
+
+        this.flatDefinitionsByRawId = newFlatArray;
+        this.idToRawMap = newIdToRawMap;
+        this.frozen = true;
+        this.clientSynced = true;
+        ThreadLocalRegionCache.invalidateAll();
+    }
+
+    /**
+     * Resets remote client-synced layout state upon disconnecting from a Dedicated/LAN server,
+     * restoring local {@link RegionalApiConfig} values without affecting {@code pendingDefinitions}.
+     *
+     * @return {@code true} if remote client state was cleared, {@code false} if a local integrated
+     *         server is still active and will perform cleanup in {@link #onServerStopped()}.
+     */
+    public synchronized boolean resetClientSync() {
+        if (this.serverAuthoritative) {
+            return false;
+        }
+        resetRuntimeArraysToFallback();
+        this.frozen = false;
+        this.clientSynced = false;
+        RegionalApiConfig.reapplyLocalConfig();
+        ThreadLocalRegionCache.resetSeed();
+        return true;
+    }
+
+    /**
+     * Resets server-authoritative runtime lookup tables when a local or dedicated server stops,
+     * keeping {@code pendingDefinitions} intact for future world loads or server connections.
+     */
+    public synchronized void onServerStopped() {
+        resetRuntimeArraysToFallback();
+        this.serverAuthoritative = false;
+        this.clientSynced = false;
+        this.frozen = false;
+    }
+
+    private void resetRuntimeArraysToFallback() {
+        RegionDefinition fallback = this.pendingDefinitions.get(FALLBACK_WILDS_LOCATION);
+        this.flatDefinitionsByRawId = new RegionDefinition[]{fallback};
+        this.idToRawMap = createFallbackRawMap();
+        this.weightedTicketTable = new short[]{FALLBACK_WILDS_ID};
+        this.uniqueQuadTree = null;
+        this.uniqueAnchorSnapshots = List.of();
+        this.hasUniqueRegions = false;
+    }
+
+    private static short[] buildWeightedTicketTable(RegionDefinition[] flatArray, int totalTickets) {
+        if (totalTickets <= 0) {
+            return new short[]{FALLBACK_WILDS_ID};
+        }
+        short[] tickets = new short[totalTickets];
+        int cursor = 0;
+        for (int rawId = 1; rawId < flatArray.length; rawId++) {
+            RegionDefinition def = flatArray[rawId];
+            if (def != null && !FALLBACK_WILDS_LOCATION.equals(def.id()) && !def.isUnique()) {
+                int count = def.selectionTicketWeight();
+                for (int t = 0; t < count; t++) {
+                    tickets[cursor++] = (short) rawId;
+                }
+            }
+        }
+        return tickets;
+    }
+
     private UniqueRegionQuadTree buildUniqueRegionQuadTree(
             List<RegionDefinition> uniqueList,
             long regionalSeed,
-            UniqueRegionSavedData savedData
+            UniqueRegionSavedData savedData,
+            List<ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry> outAnchors
     ) {
         UniqueRegionQuadTree quadTree = new UniqueRegionQuadTree(-1_000_000, -1_000_000, 1_000_000, 1_000_000);
         for (int i = 0; i < uniqueList.size(); i++) {
@@ -392,12 +670,26 @@ public final class RegionRegistry {
                     uniqueDef.weightSquaredQuart(),
                     token
             );
+            if (outAnchors != null) {
+                outAnchors.add(new ClientboundSyncRegionalLayoutPacket.UniqueAnchorEntry(
+                        uniqueDef.rawId(),
+                        centerQX,
+                        centerQZ
+                ));
+            }
         }
         return quadTree;
     }
 
     public boolean isFrozen() {
         return this.frozen;
+    }
+
+    /**
+     * Returns {@code true} if the registry currently holds an active layout synchronized from a remote server.
+     */
+    public boolean isClientSynced() {
+        return this.clientSynced;
     }
 
     public int getEvaluatedRegionCount() {
@@ -476,6 +768,9 @@ public final class RegionRegistry {
     }
 
     public Collection<RegionDefinition> getAllDefinitions() {
+        if (this.frozen) {
+            return List.of(this.flatDefinitionsByRawId);
+        }
         return Collections.unmodifiableCollection(this.pendingDefinitions.values());
     }
 }

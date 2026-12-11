@@ -1,5 +1,5 @@
 ================================================================================
-REGIONALAPI CHANGELOG: VERSION 1.0.0 -> 1.0.11
+REGIONALAPI CHANGELOG: VERSION 1.0.0 -> 1.0.12
 ================================================================================
 Target: Minecraft 1.21.1 (Java 21) | Fabric, NeoForge, Forge
 
@@ -86,3 +86,11 @@ Target: Minecraft 1.21.1 (Java 21) | Fabric, NeoForge, Forge
   - `/locate region <region> structure` suggests exclusively the structures and tags registered to `<region>` when present, falling back to global `Registries.STRUCTURE` otherwise.
   - `/locate region <region> biome` suggests exclusively the region's biomes/tags when explicitly registered or when constrained by a dual `BiomeMaskRule` (both surface and cave overrides set), falling back to global `Registries.BIOME` otherwise.
 * FIXED: `RegionSpatialLocator#locateStructureInRegion` now executes full vanilla-exact ring-by-ring (`r = 0 .. 100`) chunk verification via `StructureManager#checkStructurePresence` and `ChunkStatus.STRUCTURE_STARTS` with O(1) RegionalAPI chunk pre-filtering and ring-level early exit, removing artificial candidate/chunk-load/time truncation caps that caused rare biome-specific structures (such as `minecraft:village_desert`) to return false negatives.
+
+--- [VERSION 1.0.12] ---
+* FIXED (CRITICAL): Resolved Dedicated Server multiplayer desynchronization across Fabric, NeoForge, and Forge where clients (F3 HUD and client map addons such as `regional_xaero`) displayed `regionalapi:wilds` ("The Wilds") everywhere because `RegionRegistry` was never frozen or synced on remote clients.
+* ADDED: Authoritative S2C `ClientboundSyncRegionalLayoutPacket` (`regionalapi:sync_regional_layout`) synchronizing the salted regional seed, `GenerationMode`, `maxFiniteRadiusSqQuart`, active `voronoiCellShift`, ordered frozen region definitions, persisted `UniqueRegionQuadTree` anchors, and initial player region upon join.
+* ADDED: Side-safe `ClientRegionSyncHandler` (zero `net.minecraft.client.*` imports) and centralized `CommonRegionalSyncManager` shared across `:common`, `:fabric`, `:neoforge`, and `:forge`, eliminating Dedicated Server `NoClassDefFoundError` hazards and loader boilerplate duplication.
+* ADDED: Full player & client lifecycle parity across all 3 loaders: Fabric Two-Step S2C registration with `ServerPlayNetworking.canSend(...)` + `S2CPlayChannelEvents.REGISTER` fallback, NeoForge `hasChannel(...)` guard + `RegionalNeoForgeClientMod` (`Dist.CLIENT`), Forge `Channel<CustomPacketPayload>` + `RegionalForgeClientEvents` (`Dist.CLIENT`), respawn & dimension-change region re-sync, and clean disconnect state reset restoring local `regionalapi.json` config.
+* ADDED: Zero-GC client coordinate query convenience methods on `RegionalApi` (`getClientRegionRawId`, `getClientRegionId`, `getClientRegionDefinition`, `isClientLayoutSynced`) and lock-free atomically swapped `RegionRegistry#idToRawMap`.
+* ADDED: Diagnostic `INFO`/`DEBUG` logging for S2C network payload registration, server layout sync dispatch, client receipt, and disconnect cleanup.

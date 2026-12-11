@@ -1,7 +1,9 @@
 package com.regionalapi.client;
 
 import com.regionalapi.api.RegionalApi;
+import com.regionalapi.core.cache.ThreadLocalRegionCache;
 import com.regionalapi.core.region.RegionRegistry;
+import com.regionalapi.network.ClientRegionSyncHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
@@ -14,8 +16,6 @@ import net.minecraft.server.level.ServerLevel;
  */
 public final class ClientRegionTracker {
 
-    private static volatile ResourceLocation currentRegionId = RegionRegistry.FALLBACK_WILDS_LOCATION;
-
     private ClientRegionTracker() {
         throw new UnsupportedOperationException("Utility class cannot be instantiated.");
     }
@@ -26,21 +26,29 @@ public final class ClientRegionTracker {
      * @param regionId The new {@link ResourceLocation} region ID.
      */
     public static void setCurrentRegion(ResourceLocation regionId) {
-        currentRegionId = (regionId != null) ? regionId : RegionRegistry.FALLBACK_WILDS_LOCATION;
+        ClientRegionSyncHandler.setCurrentRegion(regionId);
+    }
+
+    /**
+     * Resets the client region tracker back to the fallback Wilds region.
+     */
+    public static void reset() {
+        ClientRegionSyncHandler.setCurrentRegion(RegionRegistry.FALLBACK_WILDS_LOCATION);
     }
 
     /**
      * Retrieves the current cached region identifier on the client.
      */
     public static ResourceLocation getCurrentRegion() {
-        return currentRegionId;
+        return ClientRegionSyncHandler.getCurrentRegion();
     }
 
     /**
      * Formats the debug line for the F3 overlay (e.g. {@code "Region: regionalapi:wilds"}).
      * <p>
-     * In singleplayer, evaluates the exact camera block position in real time using the integrated server.
-     * In multiplayer, uses the authoritative synced region identifier.
+     * In singleplayer, evaluates the exact player block position in real time using the integrated server.
+     * In dedicated multiplayer, evaluates in real time using the server-synced regional layout and
+     * salted seed when available, falling back to the latest server-pushed active region identifier.
      *
      * @param minecraft The Minecraft client instance.
      * @param cameraPos The current block position of the camera.
@@ -63,9 +71,19 @@ public final class ClientRegionTracker {
                     }
                 }
             }
+        } else if (targetPos != null
+                && RegionRegistry.getInstance().isClientSynced()
+                && ThreadLocalRegionCache.getActiveWorldSeed() != 0L) {
+            ResourceLocation syncedRegion = RegionalApi.getInstance().getClientRegionId(
+                    targetPos.getX(),
+                    targetPos.getZ()
+            );
+            if (syncedRegion != null) {
+                return "Region: " + syncedRegion;
+            }
         }
 
-        ResourceLocation id = (currentRegionId != null) ? currentRegionId : RegionRegistry.FALLBACK_WILDS_LOCATION;
-        return "Region: " + id;
+        ResourceLocation id = ClientRegionSyncHandler.getCurrentRegion();
+        return "Region: " + ((id != null) ? id : RegionRegistry.FALLBACK_WILDS_LOCATION);
     }
 }

@@ -2,6 +2,7 @@ package com.regionalapi.fabric;
 
 import com.regionalapi.core.region.RegionDefinition;
 import com.regionalapi.network.ClientboundSyncPlayerRegionPacket;
+import com.regionalapi.network.ClientboundSyncRegionalLayoutPacket;
 import com.regionalapi.network.ClientboundSyncRegionalSeedPacket;
 import com.regionalapi.platform.IPlatformHelper;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -30,13 +31,35 @@ public final class FabricPlatformHelper implements IPlatformHelper {
     }
 
     @Override
+    public boolean sendSyncLayoutPacket(ServerPlayer player, ClientboundSyncRegionalLayoutPacket packet) {
+        if (player == null || player.connection == null) {
+            return false;
+        }
+        if (!ServerPlayNetworking.canSend(player, ClientboundSyncRegionalLayoutPacket.TYPE)) {
+            return false;
+        }
+        ServerPlayNetworking.send(player, packet);
+        return true;
+    }
+
+    @Override
     public void sendSyncSeedPacket(ServerPlayer player, long saltedRegionalSeed) {
-        ServerPlayNetworking.send(player, new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed));
+        if (player == null || player.connection == null) {
+            return;
+        }
+        if (ServerPlayNetworking.canSend(player, ClientboundSyncRegionalSeedPacket.TYPE)) {
+            ServerPlayNetworking.send(player, new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed));
+        }
     }
 
     @Override
     public void sendSyncPlayerRegionPacket(ServerPlayer player, ResourceLocation regionId) {
-        ServerPlayNetworking.send(player, new ClientboundSyncPlayerRegionPacket(regionId));
+        if (player == null || player.connection == null || regionId == null) {
+            return;
+        }
+        if (ServerPlayNetworking.canSend(player, ClientboundSyncPlayerRegionPacket.TYPE)) {
+            ServerPlayNetworking.send(player, new ClientboundSyncPlayerRegionPacket(regionId));
+        }
     }
 
     @Override

@@ -1,4 +1,4 @@
-# RegionalAPI (`v1.0.11`)
+# RegionalAPI (`v1.0.12`)
 
 **High-Performance Procedural 2D Laguerre-Voronoi Geopolitical World Partitioning & 3D Biome-Masking Engine for Minecraft 1.21.1**
 
@@ -17,7 +17,7 @@ Designed around a **One-Way Addon / Bridge Architecture**, `RegionalAPI` provide
 
 ---
 
-## Key Architectural Pillars (`v1.0.11`)
+## Key Architectural Pillars (`v1.0.12`)
 
 1. **Strict Single-Region Per Chunk Guarantee (`1 Chunk = Max 1 Region`)**:
    - Every `16x16` chunk is guaranteed `100%` homogeneous (`isHomogeneous == true`) and belongs to at most 1 region.
@@ -61,7 +61,7 @@ Designed around a **One-Way Addon / Bridge Architecture**, `RegionalAPI` provide
 
 - **[RPD & Base Code Design Document](file:///X:/MinecraftProject/RegionalAPI/RegionalApiMods/RPD_DESIGN_AND_BASE_CODE.md)** — Full product requirements, Mermaid architecture diagrams, package index, and base code specifications.
 - **[Plain-Text Architectural Overview (`readme.txt`)](file:///X:/MinecraftProject/RegionalAPI/RegionalApiMods/readme.txt)** — System overview and caching hierarchy.
-- **[Changelog (`Logupdate/changelog.txt`)](file:///X:/MinecraftProject/RegionalAPI/RegionalApiMods/Logupdate/changelog.txt)** — Complete version history from `v1.0.0` to `v1.0.11`.
+- **[Changelog (`Logupdate/changelog.txt`)](file:///X:/MinecraftProject/RegionalAPI/RegionalApiMods/Logupdate/changelog.txt)** — Complete version history from `v1.0.0` to `v1.0.12`.
 
 ---
 

@@ -3,9 +3,10 @@ package com.regionalapi.forge;
 import com.regionalapi.api.RegionEvent;
 import com.regionalapi.core.region.RegionDefinition;
 import com.regionalapi.network.ClientboundSyncPlayerRegionPacket;
+import com.regionalapi.network.ClientboundSyncRegionalLayoutPacket;
 import com.regionalapi.network.ClientboundSyncRegionalSeedPacket;
 import com.regionalapi.platform.IPlatformHelper;
-import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.Connection;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
@@ -32,18 +33,42 @@ public final class ForgePlatformHelper implements IPlatformHelper {
         return ModList.get().isLoaded(modId);
     }
 
+    private static boolean canSendToPlayer(ServerPlayer player) {
+        if (player == null || player.connection == null) {
+            return false;
+        }
+        Connection connection = player.connection.getConnection();
+        return connection != null
+                && (connection.isMemoryConnection() || RegionalForgeMod.NETWORK_CHANNEL.isRemotePresent(connection));
+    }
+
+    @Override
+    public boolean sendSyncLayoutPacket(ServerPlayer player, ClientboundSyncRegionalLayoutPacket packet) {
+        if (!canSendToPlayer(player)) {
+            return false;
+        }
+        RegionalForgeMod.NETWORK_CHANNEL.send(packet, PacketDistributor.PLAYER.with(player));
+        return true;
+    }
+
     @Override
     public void sendSyncSeedPacket(ServerPlayer player, long saltedRegionalSeed) {
-        PacketDistributor.PLAYER.with(player).send(
-                new ClientboundCustomPayloadPacket(new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed))
-        );
+        if (canSendToPlayer(player)) {
+            RegionalForgeMod.NETWORK_CHANNEL.send(
+                    new ClientboundSyncRegionalSeedPacket(saltedRegionalSeed),
+                    PacketDistributor.PLAYER.with(player)
+            );
+        }
     }
 
     @Override
     public void sendSyncPlayerRegionPacket(ServerPlayer player, ResourceLocation regionId) {
-        PacketDistributor.PLAYER.with(player).send(
-                new ClientboundCustomPayloadPacket(new ClientboundSyncPlayerRegionPacket(regionId))
-        );
+        if (regionId != null && canSendToPlayer(player)) {
+            RegionalForgeMod.NETWORK_CHANNEL.send(
+                    new ClientboundSyncPlayerRegionPacket(regionId),
+                    PacketDistributor.PLAYER.with(player)
+            );
+        }
     }
 
     @Override
